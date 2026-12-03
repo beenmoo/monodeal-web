@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="en-us">
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+    <!-- No height=device-height: on an iPhone that's the *portrait* height, which in landscape
+         gives a page taller than the screen - and taps that land away from what's drawn. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <title>Monopoly Deal</title>
+    <!-- Opened from the home screen: a full-screen app, its page under the status bar rather
+         than pushed down by it (iOS shifts a pushed-down page's taps off what's drawn). -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Monopoly Deal">
+    <meta name="theme-color" content="#1e140c">
+    <link rel="manifest" href="manifest.webmanifest">
+    <style>
+      /* The page never scrolls, zooms or bounces - every touch is the game's. */
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; position: fixed;
+                   overscroll-behavior: none; background: #1e140c;
+                   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+      /* The game fills the screen, less the notch and home-indicator strip (Unity can't see
+         those on the web, so they're kept clear here). Laid out for landscape. */
+      #frame { position: fixed; top: env(safe-area-inset-top); right: env(safe-area-inset-right);
+               bottom: env(safe-area-inset-bottom); left: env(safe-area-inset-left); }
+      #unity-canvas { display: block; width: 100%; height: 100%; background: #1e140c; touch-action: none; outline: none; }
+      #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+                 gap: 18px; color: #ffd24d; font: bold 28px system-ui, sans-serif; letter-spacing: 2px; }
+      #loading-bar { width: min(60vw, 420px); height: 10px; border-radius: 5px; background: #3a2a1c; overflow: hidden; }
+      #loading-fill { width: 0%; height: 100%; background: #ffd24d; transition: width 0.2s; }
+      #rotate { display: none; position: fixed; inset: 0; align-items: center; justify-content: center; text-align: center;
+                padding: 24px; background: #1e140c; color: #ffd24d; font: bold 22px system-ui, sans-serif; }
+      /* A phone held upright: ask for landscape. */
+      @media (orientation: portrait) and (max-width: 900px) { #rotate { display: flex; } }
+      /* Opened inside Instagram, Facebook and the like: their browser can't turn sideways, so the
+         game opens in the phone's own browser instead - this is what's left behind. */
+      #inapp { display: none; position: fixed; inset: 0; z-index: 30; flex-direction: column; align-items: center; justify-content: center;
+               gap: 16px; text-align: center; padding: 24px; background: #1e140c; color: #ffd24d; font: bold 20px system-ui, sans-serif; }
+      #inapp small { color: #e8d9b8; font-weight: normal; font-size: 16px; line-height: 1.5; }
+      #inapp a { display: none; padding: 12px 22px; border-radius: 10px; background: #ffd24d; color: #1e140c; text-decoration: none; }
+      /* The browser took the game's graphics back (see loseGraphics): reloading. */
+      #lost { display: none; position: fixed; inset: 0; z-index: 40; flex-direction: column; align-items: center; justify-content: center;
+              gap: 16px; text-align: center; padding: 24px; background: #1e140c; color: #ffd24d; font: bold 20px system-ui, sans-serif; }
+      #lost small { color: #e8d9b8; font-weight: normal; font-size: 16px; line-height: 1.5; }
+      #lost button { display: none; padding: 12px 22px; border: 0; border-radius: 10px; background: #ffd24d; color: #1e140c;
+                     font: bold 18px system-ui, sans-serif; }
+      /* Touch diagnostics (three-finger tap): where the page got each touch, and its measurements. */
+      #debug { display: none; position: fixed; left: 4px; top: 4px; z-index: 10; pointer-events: none; padding: 6px 8px;
+               background: rgba(0, 0, 0, 0.75); color: #7cff7c; font: 11px/1.35 ui-monospace, monospace; white-space: pre; }
+      .debug-dot { position: fixed; z-index: 10; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+                   background: #ff2d55; border: 2px solid #fff; pointer-events: none; }
+      /* Unity's text box for the phone keyboard (see the script below): along the top, clear of
+         the notch, and - unlike the rest of the page - selectable, so a long press offers Paste. */
+      .unity-keyboard-box { z-index: 20; left: env(safe-area-inset-left) !important; right: env(safe-area-inset-right) !important;
+                            width: auto !important; }
+      .unity-keyboard-box, .unity-keyboard-box * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+    </style>
+  </head>
+  <body>
+    <div id="frame"><canvas id="unity-canvas" tabindex="-1"></canvas></div>
+    <div id="loading">
+      <div>MONOPOLY DEAL</div>
+      <div id="loading-bar"><div id="loading-fill"></div></div>
+    </div>
+    <div id="rotate">Turn your phone sideways to play.<br>横向きにしてプレイしてください。</div>
+    <div id="inapp">
+      <div id="inapp-title">Open this in your browser to play.<br>ブラウザで開いてプレイしてください。</div>
+      <small>This app's browser can't turn sideways. If your browser doesn't open, tap ••• or ⋮ at the top
+        and choose “Open in external browser”.<br>ブラウザが開かない場合は、上の ••• か ⋮ から「外部ブラウザで開く」を選んでください。</small>
+      <a id="inapp-open" href="#">OPEN IN BROWSER</a>
+    </div>
+    <div id="lost">
+      <div id="lost-title">Reloading the game…<br>ゲームを再読み込みしています…</div>
+      <small id="lost-why">The browser took back the game's graphics. Your game is kept: online, it rejoins by itself - on this device, tap CONTINUE.<br>ブラウザがグラフィックスを解放しました。ゲームは保存されています。オンラインは自動で戻ります。この端末のゲームは「続きから」で再開できます。</small>
+      <button id="lost-reload">RELOAD / 再読み込み</button>
+    </div>
+    <div id="debug"></div>
+    <script>
+      // Instagram, Facebook, TikTok and others open links in their own browser, which stays
+      // upright. ShareLink also leaves a ?join=CODE link in the address there (WebPage.jslib), so
+      // opening the page in the phone's browser still joins the game.
+      window.inAppBrowser = /Instagram|Barcelona|FBAN|FBAV|FB_IAB|FBIOS|Messenger|musical_ly|BytedanceWebview|TikTok|Snapchat|\bLine\//i.test(navigator.userAgent);
+    </script>
+    <script>
+      // iOS can leave the page scrolled after the phone turns or the keyboard closes, which moves
+      // the game off the spot taps are measured from - so it's always put back. Not while typing,
+      // though: then the phone scrolls to keep the text box in view.
+      function typing() {
+        const el = document.activeElement;
+        return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA");
+      }
+      function settle() { if (!typing()) window.scrollTo(0, 0); }
+      document.addEventListener("focusout", () => setTimeout(settle, 300));
+      window.addEventListener("resize", settle);
+      window.addEventListener("orientationchange", () => { settle(); setTimeout(settle, 300); });
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", settle);
+        window.visualViewport.addEventListener("scroll", settle);
+      }
+
+      // A home-screen app can start before its final size is known: nudge Unity to measure again
+      // once it's running, and after the phone turns.
+      function nudgeResize() {
+        [100, 500, 1500].forEach((ms) => setTimeout(() => window.dispatchEvent(new Event("resize")), ms));
+      }
+      window.addEventListener("orientationchange", nudgeResize);
+
+      // Offline play: the service worker (sw.js) keeps this version of the game, so it opens
+      // with no connection next time. Started once the game's running - the files it saves were
+      // just downloaded, so they come from the browser's cache rather than over again - and the
+      // browser's asked not to clear them to make room.
+      function keepForOffline() {
+        if (!("serviceWorker" in navigator)) return;
+        navigator.serviceWorker.register("sw.js").catch(() => {});
+        if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      }
+
+      // The screen kept on while the game's showing - a phone would otherwise dim and lock while
+      // its player waits through the others' turns. The browser lets go of it whenever the page
+      // is hidden (another app, the phone locked), so it's asked for again each time the page is
+      // back - and on a tap, should the browser have wanted one before agreeing (or refused for
+      // a while, on low battery, say).
+      let screenLock = null;
+      function keepScreenOn() {
+        if (!("wakeLock" in navigator)) return;
+        let asking = false;
+        async function ask() {
+          if (screenLock || asking || document.visibilityState !== "visible") return;
+          asking = true;
+          try {
+            const lock = await navigator.wakeLock.request("screen");
+            screenLock = lock;
+            lock.addEventListener("release", () => { if (screenLock === lock) screenLock = null; });
+          } catch (refused) {
+            // Asked again on the next tap, or when the page is back.
+          } finally {
+            asking = false;
+          }
+        }
+        document.addEventListener("visibilitychange", ask);
+        for (const name of ["touchend", "click"]) {
+          window.addEventListener(name, ask, { capture: true, passive: true });
+        }
+        ask();
+      }
+
+      // The browser can take the game's graphics - its WebGL context - back: with too many pages
+      // using WebGL open at once (the oldest loses out), as a Mac switches graphics chips or
+      // sleeps, or as a phone runs short of memory. Unity can't carry on without them - the next
+      // shader it makes fails ("null is not an object (evaluating 'GL.shaders[id]...')") - so the
+      // page is reloaded instead, and the game's kept: an online one rejoins by itself, one on
+      // this device is saved for CONTINUE. While the page is hidden, that waits for it to be back;
+      // and lost again soon after such a reload, it asks for a tap rather than reload over and over.
+      let graphicsLost = false;
+      let unityGraphics = null; // the game's WebGL context, once it's running
+      function loseGraphics() {
+        if (graphicsLost) return;
+        graphicsLost = true;
+        document.querySelector("#lost").style.display = "flex";
+        let reloadedAt = 0;
+        try { reloadedAt = Number(sessionStorage.getItem("graphicsLostAt")) || 0; } catch (unavailable) {}
+        if (Date.now() - reloadedAt < 60000) {
+          document.querySelector("#lost-title").innerHTML = "The game's graphics were lost again.<br>ゲームのグラフィックスが再び失われました。";
+          document.querySelector("#lost-why").innerHTML = "Close other tabs or windows showing 3D graphics, then reload.<br>3Dグラフィックスを表示している他のタブやウィンドウを閉じてから、再読み込みしてください。";
+          const button = document.querySelector("#lost-reload");
+          button.style.display = "inline-block";
+          button.addEventListener("click", reloadForGraphics);
+          return;
+        }
+        if (document.visibilityState === "visible") {
+          reloadForGraphics();
+          return;
+        }
+        document.addEventListener("visibilitychange", function shown() {
+          if (document.visibilityState !== "visible") return;
+          document.removeEventListener("visibilitychange", shown);
+          reloadForGraphics();
+        });
+      }
+      function reloadForGraphics() {
+        try { sessionStorage.setItem("graphicsLostAt", String(Date.now())); } catch (unavailable) {}
+        location.reload();
+      }
+      // Unity's errors: one from graphics that are gone is put right by reloading - not shown.
+      // Safari can find them gone partway through drawing a frame (its graphics run apart from
+      // the page, and those can be reset): the shader Unity was making then comes back as
+      // nothing - and that's its error, before the page has heard they're lost.
+      function graphicsError(message) {
+        const noShader = /GL\.shaders\[id\]/.test(String(message));
+        if (!noShader && !graphicsLost && !(unityGraphics && unityGraphics.isContextLost())) return false;
+        loseGraphics();
+        return true;
+      }
+
+      // Typing on a phone, Unity adds a real text box to the page (with an OK button) for the
+      // keyboard to type into - pinned to the foot of the page, which is just where the keyboard
+      // goes, and an iPhone doesn't push the page up to make room. So it's moved to the top of
+      // what's visible, where it can be seen, and long-pressed to paste.
+      (function () {
+        let box = null;
+        function place() {
+          if (!box || !box.isConnected) return;
+          box.style.top = (window.visualViewport ? window.visualViewport.offsetTop : 0) + "px";
+          box.style.bottom = "auto";
+        }
+        new MutationObserver(() => {
+          const found = [...document.body.children].find((el) => el.tagName === "DIV" && !el.id && el.querySelector("input, textarea"));
+          if (found && found !== box) {
+            box = found;
+            box.classList.add("unity-keyboard-box");
+            place();
+          }
+        }).observe(document.body, { childList: true });
+        if (window.visualViewport) {
+          window.visualViewport.addEventListener("resize", place);
+          window.visualViewport.addEventListener("scroll", place);
+        }
+      })();
+
+      // Touch diagnostics, on and off with a three-finger tap: a dot where the page received each
+      // touch, and the sizes the game is laid out by. A screenshot of it shows whether the phone
+      // reports touches in the wrong place or the game reads them wrong.
+      (function () {
+        const panel = document.querySelector("#debug");
+        let on = false, last = "-";
+        function report() {
+          const canvas = document.querySelector("#unity-canvas"), r = canvas.getBoundingClientRect();
+          const frame = getComputedStyle(document.querySelector("#frame"));
+          const vv = window.visualViewport;
+          const round = (n) => Math.round(n * 10) / 10;
+          panel.textContent = [
+            "standalone " + (navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches),
+            "window " + innerWidth + "x" + innerHeight + "  screen " + screen.width + "x" + screen.height + "  dpr " + devicePixelRatio,
+            "visual " + (vv ? round(vv.width) + "x" + round(vv.height) + " at " + round(vv.offsetLeft) + "," + round(vv.offsetTop) + " scale " + round(vv.scale) : "-"),
+            "scroll " + scrollX + "," + scrollY + "  safe t" + frame.top + " r" + frame.right + " b" + frame.bottom + " l" + frame.left,
+            "screen kept on " + ("wakeLock" in navigator ? (screenLock ? "yes" : "no") : "unsupported"),
+            "canvas css " + round(r.left) + "," + round(r.top) + " " + round(r.width) + "x" + round(r.height) + "  px " + canvas.width + "x" + canvas.height,
+            "touch " + last,
+          ].join("\n");
+        }
+        window.addEventListener("touchstart", (e) => {
+          if (e.touches.length === 3) {
+            on = !on;
+            panel.style.display = on ? "block" : "none";
+            document.querySelectorAll(".debug-dot").forEach((dot) => dot.remove());
+          }
+          if (!on) return;
+          for (const t of e.changedTouches) {
+            const dot = document.createElement("div");
+            dot.className = "debug-dot";
+            dot.style.left = t.clientX + "px";
+            dot.style.top = t.clientY + "px";
+            document.body.appendChild(dot);
+            setTimeout(() => dot.remove(), 4000);
+            last = round1(t.clientX) + "," + round1(t.clientY);
+          }
+          report();
+        }, { capture: true, passive: true });
+        function round1(n) { return Math.round(n * 10) / 10; }
+        setInterval(() => { if (on) report(); }, 500);
+      })();
+    </script>
+    <script src="Build/1fe2309d7bb5e4ba2db1eca856fbcb55.loader.js"></script>
+    <script>
+      function startGame() {
+        holdLandscape();
+        keepScreenOn();
+        const canvas = document.querySelector("#unity-canvas");
+        canvas.addEventListener("webglcontextlost", (lost) => {
+          lost.preventDefault();
+          loseGraphics();
+        });
+        createUnityInstance(canvas, {
+          arguments: [],
+          // True for an error that's been dealt with - so Unity doesn't show it.
+          errorHandler: graphicsError,
+          dataUrl: "Build/bb759b88323c02ef27b452e2036770c1.data.unityweb",
+          frameworkUrl: "Build/cbc477373cd0653de7a4934c63c127cb.framework.js.unityweb",
+          codeUrl: "Build/96df4b65b86d910fe79bb36c65d52987.wasm.unityweb",
+          streamingAssetsUrl: "StreamingAssets",
+          companyName: "DefaultCompany",
+          productName: "MonoDeal",
+          productVersion: "1.0",
+        }, (progress) => {
+          document.querySelector("#loading-fill").style.width = (100 * progress) + "%";
+        }).then(() => {
+          // Unity's own, as it made it (asking for the same kind again gives that one).
+          unityGraphics = canvas.getContext("webgl2") || canvas.getContext("webgl");
+          document.querySelector("#loading").remove();
+          nudgeResize();
+          keepForOffline();
+        }).catch((message) => {
+          if (!graphicsLost) alert(message);
+        });
+      }
+
+      // On Android a page can hold the screen landscape - but only full screen, which takes a tap.
+      // So a tap - on the game, or on the request to turn the phone sideways - takes it full
+      // screen and holds it sideways, again after it's been let go (the back gesture). Installed
+      // to the home screen, it's landscape already (manifest.webmanifest).
+      function holdLandscape() {
+        const installed = matchMedia("(display-mode: fullscreen), (display-mode: standalone)").matches;
+        const page = document.documentElement;
+        if (!/Android/i.test(navigator.userAgent) || installed || !page.requestFullscreen || !screen.orientation || !screen.orientation.lock) return;
+        window.addEventListener("touchend", () => {
+          if (document.fullscreenElement) return;
+          page.requestFullscreen({ navigationUI: "hide" })
+            .then(() => screen.orientation.lock("landscape"))
+            .catch(() => {});
+        }, { capture: true, passive: true });
+      }
+
+      // In an app's own browser, the game isn't loaded: the player's sent to the phone's own
+      // browser instead, with the same address - a link to a game still joins it there. Each app
+      // lets a page out its own way - none of them documented, and they change:
+      //  - LINE opens an address asking it to (openExternalBrowser) in the phone's browser.
+      //  - Instagram on an iPhone has its own way out (instagram://extbrowser/ - and Threads,
+      //    barcelona://), which it takes even as the page loads - but only from a meta refresh,
+      //    never a script's navigation.
+      //  - Other apps on iOS 17 and later let Safari's x-safari- address through only from a
+      //    tap, opened as a new window; and on Android, an intent: address only from a tap.
+      // So what works by itself is tried as the page loads, and OPEN IN BROWSER - a tap - tries
+      // the rest. Failing all that, there's the app's own menu.
+      if (window.inAppBrowser) {
+        const ua = navigator.userAgent;
+        const ios = /iPhone|iPad|iPod/i.test(ua) ? Number((ua.match(/OS (\d+)_/) || [])[1] || 0) : 0;
+        const line = new URL(location.href);
+        let way = null; // { url, now: "replace" or "refresh" to go as the page loads, window: open from a tap as a new window }
+        if (/\bLine\//i.test(ua) && !line.searchParams.has("openExternalBrowser")) {
+          line.searchParams.set("openExternalBrowser", "1");
+          way = { url: line.toString(), now: "replace" };
+        } else if (ios && /Instagram|Barcelona/i.test(ua)) {
+          const app = /Barcelona/i.test(ua) ? "barcelona" : "instagram";
+          way = { url: app + "://extbrowser/?url=" + encodeURIComponent(location.href), now: "refresh" };
+        } else if (ios >= 17) {
+          way = { url: "x-safari-" + location.href, window: true };
+        } else if (/Android/i.test(ua)) {
+          way = { url: "intent://" + location.host + location.pathname + location.search +
+            "#Intent;scheme=https;action=android.intent.action.VIEW;S.browser_fallback_url=" + encodeURIComponent(location.href) + ";end" };
+        }
+        document.querySelector("#inapp").style.display = "flex";
+        if (way) {
+          const open = document.querySelector("#inapp-open");
+          open.href = way.url;
+          open.style.display = "inline-block";
+          if (way.window) {
+            open.addEventListener("click", (e) => {
+              e.preventDefault();
+              window.open(way.url, "_blank");
+            });
+          }
+          if (way.now) {
+            document.querySelector("#inapp-title").innerHTML = "Opening your browser…<br>ブラウザを開いています…";
+          }
+          if (way.now === "replace") {
+            location.replace(way.url);
+          } else if (way.now === "refresh") {
+            const refresh = document.createElement("meta");
+            refresh.httpEquiv = "refresh";
+            refresh.content = "0;url=" + way.url;
+            document.head.appendChild(refresh);
+          }
+        }
+      } else {
+        startGame();
+      }
+    </script>
+  </body>
+</html>
